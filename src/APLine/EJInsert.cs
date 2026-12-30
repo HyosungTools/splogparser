@@ -2,6 +2,7 @@
 using Contract;
 using System;
 using System.Collections.Generic;
+using System.Text;
 
 namespace LogLineHandler
 {
@@ -15,28 +16,48 @@ namespace LogLineHandler
       {
       }
 
+      /// <summary>
+      /// Return the outermost parenthesised terms in the input, without their brackets.
+      /// Brackets inside single-quoted SQL string literals are ignored, so a value like
+      /// 'TRANSACTION DATA (COMPLETED' or a multi-line receipt image cannot unbalance the scan.
+      /// </summary>
       static List<string> ExtractOutermostTerms(string input)
       {
-         Stack<int> stack = new Stack<int>();
          List<string> terms = new List<string>();
+         int depth = 0;
          int start = -1;
+         bool inQuote = false;
 
          for (int i = 0; i < input.Length; i++)
          {
             char current = input[i];
 
-            if (current == '(')
+            if (current == '\'')
             {
-               if (stack.Count == 0)
+               // SQL escapes a quote inside a literal as two quotes ('')
+               if (inQuote && i + 1 < input.Length && input[i + 1] == '\'')
+               {
+                  i++;
+                  continue;
+               }
+               inQuote = !inQuote;
+            }
+            else if (inQuote)
+            {
+               continue;
+            }
+            else if (current == '(')
+            {
+               if (depth == 0)
                {
                   start = i; // Mark the start of an outermost term
                }
-               stack.Push(i);
+               depth++;
             }
-            else if (current == ')')
+            else if (current == ')' && depth > 0)
             {
-               stack.Pop();
-               if (stack.Count == 0) // End of an outermost term
+               depth--;
+               if (depth == 0) // End of an outermost term
                {
                   // Add the term without brackets
                   terms.Add(input.Substring(start + 1, i - start - 1));
@@ -45,6 +66,65 @@ namespace LogLineHandler
          }
 
          return terms;
+      }
+
+      /// <summary>
+      /// Split a comma-separated SQL list into its items. Commas inside single-quoted
+      /// literals (e.g. 'INIT AMOUNT:  2,000 USD') do not split the item.
+      /// </summary>
+      static List<string> SplitSqlList(string input)
+      {
+         List<string> items = new List<string>();
+         StringBuilder current = new StringBuilder();
+         bool inQuote = false;
+
+         for (int i = 0; i < input.Length; i++)
+         {
+            char c = input[i];
+
+            if (c == '\'')
+            {
+               if (inQuote && i + 1 < input.Length && input[i + 1] == '\'')
+               {
+                  current.Append(c);
+                  current.Append(c);
+                  i++;
+                  continue;
+               }
+               inQuote = !inQuote;
+               current.Append(c);
+            }
+            else if (c == ',' && !inQuote)
+            {
+               items.Add(current.ToString());
+               current.Clear();
+            }
+            else
+            {
+               current.Append(c);
+            }
+         }
+         items.Add(current.ToString());
+
+         return items;
+      }
+
+      /// <summary>
+      /// Clean one column name or value: trim, strip the enclosing quotes, un-escape ''
+      /// and normalise CRLF to LF so multi-line receipt text reads cleanly in Excel.
+      /// </summary>
+      static string CleanSqlItem(string item)
+      {
+         string s = item.Trim();
+         if (s.Length >= 2 && s[0] == '\'' && s[s.Length - 1] == '\'')
+         {
+            s = s.Substring(1, s.Length - 2).Replace("''", "'");
+         }
+         else
+         {
+            s = s.Replace("'", "");
+         }
+         return s.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
       }
 
       protected override void Initialize()
@@ -92,20 +172,33 @@ namespace LogLineHandler
             if (terms.Count != 2)
             {
                this.parentHandler.ctx.ConsoleWriteLogLine(String.Format("Failed to isolate two terms: {0}", subLogLine));
+               ejTable = string.Empty;
+               return;
             }
 
-            ejColumns = terms[0].Split(',');
-            ejValues = terms[1].Split(',');
-
-            for (int i = 0; i < ejColumns.Length; i++)
+            List<string> columns = SplitSqlList(terms[0]);
+            List<string> values = SplitSqlList(terms[1]);
+            if (columns.Count != values.Count)
             {
-               ejColumns[i] = ejColumns[i].Replace("'","").Trim();
-               ejValues[i] = ejValues[i].Replace("'", "").Trim();
+               this.parentHandler.ctx.ConsoleWriteLogLine(String.Format("EJInsert column/value count mismatch ({0} vs {1}): {2}", columns.Count, values.Count, subLogLine));
+               ejTable = string.Empty;
+               return;
+            }
+
+            ejColumns = new string[columns.Count];
+            ejValues = new string[values.Count];
+            for (int i = 0; i < columns.Count; i++)
+            {
+               ejColumns[i] = CleanSqlItem(columns[i]);
+               ejValues[i] = CleanSqlItem(values[i]);
             }
          }
          catch(Exception e)
          {
-            parentHandler.ctx.ConsoleWriteLogLine(String.Format("EJInsert EXCEPTION Failed to parse : {0}", subLogLine));
+            parentHandler.ctx.ConsoleWriteLogLine(String.Format("EJInsert EXCEPTION Failed to parse : {0} : {1}", e.Message, subLogLine));
+            ejTable = string.Empty;
+            ejColumns = null;
+            ejValues = null;
          }
       }
    }

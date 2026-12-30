@@ -78,6 +78,12 @@ namespace EJView
             DataTable dataTable = null;
             string tableName = ejLogLine.ejTable;
 
+            // EJInsert clears the table name when the INSERT statement could not be parsed
+            if (string.IsNullOrEmpty(tableName) || ejLogLine.ejColumns == null || ejLogLine.ejValues == null)
+            {
+               return;
+            }
+
             if (!dTableSet.Tables.Contains(tableName))
             {
                ctx.ConsoleWriteLogLine(String.Format("EJInsert creating table '{0}'", tableName));
