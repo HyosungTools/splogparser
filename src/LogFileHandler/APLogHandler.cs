@@ -58,9 +58,11 @@ namespace LogFileHandler
                {
                   try
                   {
-                     // OLD: if the next char after '\n' is a '['  we are at EOL
-                     char cNext = logFile[traceFilePos + 1];
-                     endOfLine = (cNext == '[');
+                     // OLD format: the next line starts with a timestamp, e.g. '[2023-04-29 13:17:31-169][3]...'
+                     // Require '[' followed by a 4-digit year and '-', not just '[': multi-line payloads
+                     // (EJ receipt images) contain body lines such as '[TOTAL AMOUNT]' or
+                     // '[CASHIN COUNT INFO]' that must stay part of the current log line.
+                     endOfLine = IsLegacyTimestampStart(traceFilePos + 1);
 
                      if (!endOfLine)
                      {
@@ -92,6 +94,24 @@ namespace LogFileHandler
          }
 
          return builder.ToString();
+      }
+
+      /// <summary>
+      /// True if a legacy-format log line ('[yyyy-') starts at pos.
+      /// </summary>
+      private bool IsLegacyTimestampStart(int pos)
+      {
+         if (pos + 5 >= logFile.Length)
+         {
+            return false;
+         }
+
+         return logFile[pos] == '[' &&
+                char.IsDigit(logFile[pos + 1]) &&
+                char.IsDigit(logFile[pos + 2]) &&
+                char.IsDigit(logFile[pos + 3]) &&
+                char.IsDigit(logFile[pos + 4]) &&
+                logFile[pos + 5] == '-';
       }
 
       public ILogLine IdentifyLine(string logLine)
